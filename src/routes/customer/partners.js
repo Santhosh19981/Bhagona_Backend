@@ -89,6 +89,13 @@ router.get("/vendors", async (req, res) => {
 
             // With a guest count, price the whole order and apply this vendor's discount rules.
             const guestCount = Math.floor(Number(req.query.guest_count) || 0);
+            // Multi-day meal plans: servings=itemId:qty,... (qty = guests served that dish across all
+            // days and meals). The bill is then sum(vendor price x servings) instead of plate x guests.
+            const servings = new Map();
+            String(req.query.servings || "").split(",").forEach((pair) => {
+                const [id, qty] = pair.split(":").map((v) => Math.floor(Number(v)));
+                if (id > 0 && qty > 0) servings.set(id, (servings.get(id) || 0) + qty);
+            });
             if (guestCount > 0) {
                 const rules = await getActiveRules(vendorIds);
                 processedRows.forEach((r) => {
@@ -96,10 +103,17 @@ router.get("/vendors", async (req, res) => {
                     if (!mp || mp.missing.length > 0 || !(mp.per_plate_total > 0)) return; // can't take this order
                     const vid = Number(r.user_id);
                     const vendorRules = rules.filter((x) => x.vendor_id === null || x.vendor_id === vid);
-                    const subtotal = Math.round(mp.per_plate_total * guestCount * 100) / 100;
+                    let subtotal = Math.round(mp.per_plate_total * guestCount * 100) / 100;
+                    if (servings.size) {
+                        const priceOf = new Map((mp.items || []).map((i) => [Number(i.menu_item_id), Number(i.price) || 0]));
+                        let sum = 0;
+                        servings.forEach((qty, id) => { sum += (priceOf.get(id) || 0) * qty; });
+                        subtotal = Math.round(sum * 100) / 100;
+                    }
                     r.pricing_summary = {
                         per_plate: mp.per_plate_total,
                         guests: guestCount,
+                        meal_plan: servings.size > 0,
                         subtotal,
                         ...evaluateOrder(vendorRules, { guestCount, billAmount: subtotal, perPlate: mp.per_plate_total }),
                     };

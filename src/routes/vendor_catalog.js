@@ -285,7 +285,9 @@ router.put("/:vendorId/services/:serviceId", async (req, res) => {
 
 /**
  * Prices a customer's selected menu for each catering vendor.
- * A vendor who has not picked any menu items yet offers the full platform menu at platform prices.
+ * Only the items a vendor has mapped (Admin > My Services > Items & Prices) are priced, at the
+ * vendor's price_override when set, otherwise the platform price. A vendor with no mapped items
+ * is `configured: false`: every selected dish is reported missing and nothing is priced.
  * Returns Map<vendorId, { configured, offered_count, total_count, per_plate_total, missing:[names], items:[{menu_item_id, price, base_price}] }>
  */
 async function priceMenuForVendors(vendorIds, menuItemIds) {
@@ -316,11 +318,11 @@ async function priceMenuForVendors(vendorIds, menuItemIds) {
     for (const mi of menu) {
       const id = Number(mi.menu_item_id);
       const base = Number(mi.price) || 0;
-      if (configured && !picks.has(id)) {
+      if (!configured || !picks.has(id)) {
         missing.push(mi.name);
         continue;
       }
-      const override = configured ? picks.get(id) : null;
+      const override = picks.get(id);
       items.push({ menu_item_id: id, base_price: base, price: override !== null && override !== undefined ? override : base });
     }
     result.set(vid, {

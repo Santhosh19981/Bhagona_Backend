@@ -33,6 +33,7 @@ const razorpayRouter = require("./routes/razorpay_payments");
 const vendorAccountsRouter = require("./routes/vendor_accounts");
 const dashboardRouter = require("./routes/dashboard");
 const orderProofsRouter = require("./routes/order_proofs");
+const mealPlansRouter = require("./routes/mealPlans");
 
 
 
@@ -151,6 +152,7 @@ app.use("/razorpay", razorpayRouter);
 app.use("/vendor-accounts", vendorAccountsRouter);
 app.use("/dashboard", dashboardRouter);
 app.use("/order-proofs", orderProofsRouter);
+app.use("/meal-plans", mealPlansRouter);
 
 
 // Customer Routes

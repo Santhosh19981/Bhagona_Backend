@@ -4,7 +4,7 @@ const db = require("../db"); // mysql2/promise
 const multer = require("multer");
 const { cleanRequest } = require("../lib/validation");
 const path = require("path");
-const { serveImage, blobSafe, proxify, resolveExistingImage } = require("../lib/imageProxy");
+const { serveImage, blobSafe, proxify, resolveExistingImage, toImageUrl } = require("../lib/imageProxy");
 
 // Multer config for Base64 (memory storage)
 const storage = multer.memoryStorage();
@@ -30,9 +30,10 @@ router.get("/user/:id", async (req, res) => {
     );
 
     const user = rows[0];
-    const display_url = user.image
-      ? (user.image.startsWith("data:") ? `/profiles/image/${user.user_id}` : user.image)
-      : null;
+    if (!user) return res.status(404).json({ status: false, message: "User not found" });
+    // Absolute, versioned proxy URL: a relative "/profiles/image/:id" resolved against the
+    // admin/front-end origin instead of the API and rendered as a broken image.
+    const display_url = toImageUrl(user.image, req, "/profiles", user.user_id) || null;
 
     return res.json({ status: true, data: { ...user, display_url } });
   } catch (err) {

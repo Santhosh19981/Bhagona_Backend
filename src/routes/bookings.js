@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db');
 const { callProcedureWithOut } = require('../lib/sp-helper');
+const { loadBookingPlan } = require('./mealPlans');
 
 function generateOrderId() {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -170,6 +171,10 @@ router.get('/:id', async (req, res) => {
 
     const [[order]] = await pool.query('SELECT * FROM orders WHERE booking_id = ? LIMIT 1', [id]);
 
+    // Multi-day bookings: day -> meal -> dishes (null for single-day bookings)
+    let mealPlan = null;
+    try { mealPlan = await loadBookingPlan(id); } catch (e) { console.warn('meal plan lookup failed:', e.message); }
+
     res.json({ 
       booking: booking, 
       menu_items: items || [],
@@ -177,7 +182,8 @@ router.get('/:id', async (req, res) => {
       vendor_status: vendorStatus || [],
       primary_chef: primaryChef || null,
       primary_vendor: primaryVendor || null,
-      order: order || null
+      order: order || null,
+      meal_plan: mealPlan && mealPlan.days.length ? mealPlan : null
     });
   } catch (err) {
     console.error('API Error /bookings/:id:', err);
