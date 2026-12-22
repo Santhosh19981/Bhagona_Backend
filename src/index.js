@@ -26,6 +26,7 @@ const menuSubcategoriesRouter = require("./routes/menuSubcategories");
 const customerPartnersRouter = require("./routes/customer/partners");
 const customerServiceItemsRouter = require("./routes/customer/serviceItems");
 const bannersRouter = require("./routes/banners");
+const heroBannersRouter = require("./routes/hero_banners");
 const offersRouter = require("./routes/offers");
 const discountsRouter = require("./routes/discounts");
 const vendorCatalogRouter = require("./routes/vendor_catalog");
@@ -34,6 +35,8 @@ const vendorAccountsRouter = require("./routes/vendor_accounts");
 const dashboardRouter = require("./routes/dashboard");
 const orderProofsRouter = require("./routes/order_proofs");
 const mealPlansRouter = require("./routes/mealPlans");
+const chefCatalogRouter = require("./routes/chef_catalog");
+const subscriptionsRouter = require("./routes/subscriptions");
 
 
 
@@ -130,9 +133,11 @@ app.get("/", (req, res) => {
 
 // Routes
 app.use("/banners", bannersRouter);
+app.use("/hero-banners", heroBannersRouter);
 app.use("/offers", offersRouter);
 app.use("/discounts", discountsRouter);
 app.use("/vendor-catalog", vendorCatalogRouter);
+app.use("/chef-catalog", chefCatalogRouter);
 app.use("/users", usersRouter);
 app.use("/addUser", addUserRouter);
 app.use("/events", eventsRouter);
@@ -153,6 +158,7 @@ app.use("/vendor-accounts", vendorAccountsRouter);
 app.use("/dashboard", dashboardRouter);
 app.use("/order-proofs", orderProofsRouter);
 app.use("/meal-plans", mealPlansRouter);
+app.use("/subscriptions", subscriptionsRouter);
 
 
 // Customer Routes

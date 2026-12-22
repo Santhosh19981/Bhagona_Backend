@@ -10,6 +10,22 @@ const { serveImage, selectColumns, proxify, resolveExistingImage } = require("..
 const storage = multer.memoryStorage();
 const upload = multer({ storage });
 
+// menu_items.cooking_price is added on startup by the chef catalog; wait for it so the
+// column list read below (and cached) already includes it.
+const chefCatalog = require("./chef_catalog");
+router.use(async (_req, _res, next) => {
+  await chefCatalog.ready;
+  next();
+});
+
+/** Bhagona's default cooking price per person: empty = not set, otherwise ₹1 – ₹10,00,000. */
+function parseCookingPrice(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return { value: null };
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1 || n > 1000000) return { error: "Cooking price must be between ₹1 and ₹10,00,000, or empty." };
+  return { value: Math.round(n * 100) / 100 };
+}
+
 
 // ---------------------- SERVE IMAGE FROM DB (PROXY) -------------------
 router.get("/image/:id", serveImage({ table: "menu_items", column: "image_url", idColumn: "menu_item_id", label: "Image" }));
@@ -89,15 +105,17 @@ router.post("/create", upload.single("image"), cleanRequest, async (req, res) =>
         message: "Name & Price are required",
       });
     }
+    const cooking = parseCookingPrice(req.body.cooking_price);
+    if (cooking.error) return res.status(400).json({ status: "error", message: cooking.error });
 
     const imageUrl = req.file
       ? `data:${req.file.mimetype};base64,${req.file.buffer.toString("base64")}`
       : null;
 
     const sql = `
-      INSERT INTO menu_items 
-      (name, description, image_url, price, menu_category_id, menu_subcategory_id, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+      INSERT INTO menu_items
+      (name, description, image_url, price, cooking_price, menu_category_id, menu_subcategory_id, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
     `;
 
     await pool.query(sql, [
@@ -105,6 +123,7 @@ router.post("/create", upload.single("image"), cleanRequest, async (req, res) =>
       description || null,
       imageUrl,
       price,
+      cooking.value,
       menu_category_id || null,
       menu_subcategory_id || null,
       status || 'active',
@@ -137,13 +156,18 @@ router.put("/update/:id", upload.single("image"), cleanRequest, async (req, res)
       });
     }
 
+    // Older admin builds don't send cooking_price: keep the stored value then.
+    const hasCooking = Object.prototype.hasOwnProperty.call(req.body, "cooking_price");
+    const cooking = hasCooking ? parseCookingPrice(req.body.cooking_price) : { value: null };
+    if (cooking.error) return res.status(400).json({ status: "error", message: cooking.error });
+
     const imageUrl = req.file
       ? `data:${req.file.mimetype};base64,${req.file.buffer.toString("base64")}`
       : (await resolveExistingImage(existingImage, { table: "menu_items", column: "image_url", idColumn: "menu_item_id", id })) || null;
 
     const sql = `
       UPDATE menu_items
-      SET name = ?, description = ?, price = ?, image_url = ?, menu_category_id = ?, menu_subcategory_id = ?, status = ?, updated_at = NOW()
+      SET name = ?, description = ?, price = ?, ${hasCooking ? "cooking_price = ?, " : ""}image_url = ?, menu_category_id = ?, menu_subcategory_id = ?, status = ?, updated_at = NOW()
       WHERE menu_item_id = ?
     `;
 
@@ -151,6 +175,7 @@ router.put("/update/:id", upload.single("image"), cleanRequest, async (req, res)
       name,
       description || null,
       price,
+      ...(hasCooking ? [cooking.value] : []),
       imageUrl,
       menu_category_id || null,
       menu_subcategory_id || null,

@@ -10,6 +10,9 @@ const db = require("../db");
  *                  'bill_amount'  -> bill amount  >= min_value (₹)
  *   discount_type  'fixed'        -> flat ₹ discount_value off
  *                  'percentage'   -> discount_value % off, optionally capped by max_discount
+ *                  'free_plates'  -> discount_value plates free (guest_count rules only), worth
+ *                                    discount_value x the order's price per plate (bill / guests),
+ *                                    e.g. "1000+ guests -> 10 plates free"
  *
  * Ownership:
  *   vendor_id = <user id>  -> rule belongs to that chef/vendor, applies to their orders only
@@ -21,7 +24,8 @@ const db = require("../db");
 const ROLE_ADMIN = 4;
 const PARTNER_ROLES = [2, 3, 4];
 const RULE_TYPES = ["guest_count", "bill_amount"];
-const DISCOUNT_TYPES = ["fixed", "percentage"];
+const DISCOUNT_TYPES = ["fixed", "percentage", "free_plates"];
+const MAX_FREE_PLATES = 10000;
 
 // ── Tables (created on startup if missing, same approach as order_proofs) ─────
 async function ensureTables() {
@@ -62,6 +66,14 @@ async function ensureTables() {
       INDEX idx_booking_discounts_rule (discount_rule_id)
     )
   `);
+  // Older tables predate the 'free_plates' discount type.
+  const [col] = await db.query(
+    `SELECT COLUMN_TYPE AS type FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'discount_rules' AND COLUMN_NAME = 'discount_type'`
+  );
+  if (col.length && !String(col[0].type).includes("free_plates")) {
+    await db.query("ALTER TABLE discount_rules MODIFY discount_type ENUM('fixed','percentage','free_plates') NOT NULL");
+  }
 }
 const ready = ensureTables().catch((err) => console.error("discount tables init failed:", err.message));
 
@@ -99,13 +111,22 @@ function normalizeRule(row) {
   };
 }
 
-/** Discount (₹) a rule gives on a bill. Never more than the bill minus ₹1. */
-function computeDiscount(rule, billAmount) {
+/**
+ * Discount (₹) a rule gives on a bill. Never more than the bill minus ₹1.
+ * guestCount is needed for 'free_plates' (plate price = bill / guests).
+ */
+function computeDiscount(rule, billAmount, guestCount = 0) {
   if (!(billAmount > 0)) return 0;
-  let amount =
-    rule.discount_type === "percentage"
-      ? (billAmount * Number(rule.discount_value)) / 100
-      : Number(rule.discount_value);
+  let amount;
+  if (rule.discount_type === "free_plates") {
+    if (!(guestCount > 0)) return 0;
+    amount = (billAmount / guestCount) * Math.min(Number(rule.discount_value), guestCount);
+  } else {
+    amount =
+      rule.discount_type === "percentage"
+        ? (billAmount * Number(rule.discount_value)) / 100
+        : Number(rule.discount_value);
+  }
   if (rule.discount_type === "percentage" && rule.max_discount !== null && Number(rule.max_discount) > 0) {
     amount = Math.min(amount, Number(rule.max_discount));
   }
@@ -147,7 +168,15 @@ function validateRule(body, { isCreate }) {
     }
   }
 
-  if (discountType === "percentage") {
+  if (discountType === "free_plates") {
+    if (ruleType !== "guest_count") {
+      errors.discount_type = "Free plates works with a guest count condition only.";
+    } else if (!Number.isInteger(discountValue) || discountValue < 1 || discountValue > MAX_FREE_PLATES) {
+      errors.discount_value = `Free plates must be a whole number between 1 and ${MAX_FREE_PLATES.toLocaleString("en-IN")}.`;
+    } else if (Number.isInteger(minValue) && discountValue >= minValue) {
+      errors.discount_value = "Free plates must be fewer than the minimum guests.";
+    }
+  } else if (discountType === "percentage") {
     if (!Number.isFinite(discountValue) || discountValue <= 0 || discountValue >= 100) {
       errors.discount_value = "Percentage must be greater than 0 and less than 100.";
     }
@@ -233,7 +262,7 @@ function pickBest(rules, guestCount, billAmount) {
   let best = null;
   for (const row of rules) {
     if (!isEligible(row, guestCount, billAmount)) continue;
-    const amount = computeDiscount(row, billAmount);
+    const amount = computeDiscount(row, billAmount, guestCount);
     if (amount <= 0) continue;
     if (
       !best ||
@@ -252,9 +281,12 @@ async function findBestDiscount(vendorId, guestCount, billAmount) {
 }
 
 function ruleLabel(rule) {
-  const value = rule.discount_type === "percentage"
-    ? `${Number(rule.discount_value)}% off`
-    : `₹${Number(rule.discount_value).toLocaleString("en-IN")} off`;
+  const n = Number(rule.discount_value);
+  const value = rule.discount_type === "free_plates"
+    ? `${n} plate${n === 1 ? "" : "s"} free`
+    : rule.discount_type === "percentage"
+      ? `${n}% off`
+      : `₹${n.toLocaleString("en-IN")} off`;
   const cond = rule.rule_type === "guest_count"
     ? `${Number(rule.min_value)}+ guests`
     : `bills of ₹${Number(rule.min_value).toLocaleString("en-IN")}+`;
@@ -273,8 +305,9 @@ function evaluateOrder(rules, { guestCount, billAmount, perPlate = 0, limit = 2 
   const upcoming = [];
   for (const rule of rules) {
     if (isEligible(rule, guestCount, billAmount)) continue;
-    let projectedBill, gap;
+    let projectedBill, gap, projectedGuests = guestCount;
     if (rule.rule_type === "guest_count") {
+      projectedGuests = Number(rule.min_value);
       const needed = Math.ceil(Number(rule.min_value) - guestCount);
       if (needed <= 0) continue;
       projectedBill = perPlate > 0 ? perPlate * Number(rule.min_value) : billAmount;
@@ -285,7 +318,7 @@ function evaluateOrder(rules, { guestCount, billAmount, perPlate = 0, limit = 2 
       projectedBill = Number(rule.min_value);
       gap = { amount_needed: needed, ratio: needed / Number(rule.min_value) };
     }
-    const projected = computeDiscount(rule, projectedBill);
+    const projected = computeDiscount(rule, projectedBill, projectedGuests);
     if (projected <= current) continue; // not better than what they already get
     const label = ruleLabel(rule);
     upcoming.push({
@@ -581,3 +614,4 @@ module.exports = router;
 module.exports.computeDiscount = computeDiscount;
 module.exports.getActiveRules = getActiveRules;
 module.exports.evaluateOrder = evaluateOrder;
+module.exports.ruleLabel = ruleLabel;

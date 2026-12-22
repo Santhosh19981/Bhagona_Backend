@@ -33,8 +33,8 @@ router.get('/', async (req, res) => {
     const params = [];
 
     if (role == 3) { // Vendor
+      // vendor_bookings (vb) is already joined above.
       sql += `
-        LEFT JOIN vendor_bookings vb ON b.booking_id = vb.booking_id
         LEFT JOIN vendor_order_acceptance voa ON b.booking_id = voa.booking_id
         WHERE (vb.primary_vendor_user_id = ? 
            OR vb.alternate_vendor1_user_id = ? 

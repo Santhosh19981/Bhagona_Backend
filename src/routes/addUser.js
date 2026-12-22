@@ -4,6 +4,7 @@ const db = require('../db'); // promise pool
 const multer = require('multer');
 const { cleanRequest } = require('../lib/validation');
 const path = require('path');
+const subscriptions = require('./subscriptions');
 
 // Multer config for Base64 (memory storage)
 const storage = multer.memoryStorage();
@@ -131,8 +132,27 @@ router.post('/', upload.single('image'), cleanRequest, async (req, res) => {
       return res.status(400).json({ message: 'Invalid role type' });
     }
 
+    // ✅ Subscription plan: check the chosen plan (and its payment for paid plans) before creating the account
+    let preparedPlan = null;
+    try {
+      preparedPlan = await subscriptions.prepareRegistration(req.body, Number(role));
+    } catch (planErr) {
+      if (planErr instanceof subscriptions.HttpError) return res.status(planErr.status).json({ message: planErr.message });
+      throw planErr;
+    }
+
     const [result] = await db.query(insertQuery, values);
     const userId = result.insertId;
+
+    let subscription = null;
+    if (preparedPlan) {
+      try {
+        subscription = await subscriptions.finishRegistration(userId, preparedPlan);
+      } catch (subErr) {
+        // The account exists and any payment is recorded; admin can set the plan from Subscription Plans.
+        console.error('Subscription start failed for user', userId, subErr);
+      }
+    }
 
     // ✅ If Vendor, insert service mappings
     if (Number(role) === 3 && services) {
@@ -145,7 +165,8 @@ router.post('/', upload.single('image'), cleanRequest, async (req, res) => {
 
     return res.status(200).json({
       message: Number(role) === 2 ? 'Chef registered successfully' : 'Vendor registered successfully',
-      userId: userId
+      userId: userId,
+      subscription
     });
 
   } catch (err) {

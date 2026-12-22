@@ -337,7 +337,69 @@ async function priceMenuForVendors(vendorIds, menuItemIds) {
   return result;
 }
 
+/**
+ * Prices a customer's service cart (items + quantities of one service) for each vendor.
+ * Same idea as priceMenuForVendors: only items the vendor has mapped (My Services > Items & Prices)
+ * are priced, at the vendor's price_override when set, otherwise the Bhagona price.
+ *   qtyById: Map<service_item_id, quantity>
+ * Returns Map<vendorId, { configured, offered_count, total_count, subtotal, missing:[names],
+ *                         items:[{service_item_id, quantity, price, base_price}] }>
+ */
+async function priceServiceItemsForVendors(vendorIds, serviceId, qtyById) {
+  const result = new Map();
+  const ids = [...qtyById.keys()];
+  if (!vendorIds.length || !ids.length) return result;
+  await ready;
+
+  const [catalog] = await db.query(
+    "SELECT service_item_id, name, price FROM service_items WHERE service_id = ? AND service_item_id IN (?)",
+    [serviceId, ids]
+  );
+  const [maps] = await db.query(
+    `SELECT vim.vendor_id, vim.service_item_id, vim.price_override
+       FROM vendor_item_mappings vim
+       JOIN service_items si ON si.service_item_id = vim.service_item_id
+      WHERE vim.vendor_id IN (?) AND si.service_id = ? AND (vim.status IS NULL OR vim.status = 'active')`,
+    [vendorIds, serviceId]
+  );
+
+  const byVendor = new Map();
+  for (const m of maps) {
+    const vid = Number(m.vendor_id);
+    if (!byVendor.has(vid)) byVendor.set(vid, new Map());
+    byVendor.get(vid).set(Number(m.service_item_id), m.price_override === null ? null : Number(m.price_override));
+  }
+
+  for (const vid of vendorIds) {
+    const picks = byVendor.get(vid);
+    const configured = !!picks;
+    const items = [];
+    const missing = [];
+    for (const si of catalog) {
+      const id = Number(si.service_item_id);
+      const base = Number(si.price) || 0;
+      if (!configured || !picks.has(id)) {
+        missing.push(si.name);
+        continue;
+      }
+      const override = picks.get(id);
+      const price = override !== null && override !== undefined ? override : base;
+      items.push({ service_item_id: id, quantity: qtyById.get(id), base_price: base, price });
+    }
+    result.set(vid, {
+      configured,
+      offered_count: items.length,
+      total_count: catalog.length,
+      subtotal: round2(items.reduce((s, i) => s + i.price * i.quantity, 0)),
+      missing,
+      items,
+    });
+  }
+  return result;
+}
+
 module.exports = router;
 module.exports.priceMenuForVendors = priceMenuForVendors;
+module.exports.priceServiceItemsForVendors = priceServiceItemsForVendors;
 module.exports.isCateringName = isCateringName;
 module.exports.ready = ready;

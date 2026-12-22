@@ -24,6 +24,27 @@ router.get("/", async (req, res) => {
 
     const processedRows = proxify(rows, req, { field: "image_data", idField: "service_id", route: "/services" });
 
+    // Coverage for the admin list: Bhagona items per service and partners who have priced them.
+    try {
+      const [coverage] = await pool.query(`
+        SELECT si.service_id,
+               COUNT(DISTINCT si.service_item_id) AS item_count,
+               COUNT(DISTINCT vim.vendor_id)      AS partner_count
+          FROM service_items si
+          LEFT JOIN vendor_item_mappings vim
+                 ON vim.service_item_id = si.service_item_id AND (vim.status IS NULL OR vim.status = 'active')
+         WHERE si.status IS NULL OR si.status = 'active'
+         GROUP BY si.service_id`);
+      const byId = new Map(coverage.map((c) => [Number(c.service_id), c]));
+      processedRows.forEach((r) => {
+        const c = byId.get(Number(r.service_id));
+        r.item_count = c ? Number(c.item_count) : 0;
+        r.partner_count = c ? Number(c.partner_count) : 0;
+      });
+    } catch (e) {
+      console.warn("services coverage skipped:", e.message);
+    }
+
     return res.json({
       status: "success",
       message: "Services fetched successfully",

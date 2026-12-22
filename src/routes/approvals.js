@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const mysql = require("../db"); // mysql2/promise
 const { blobSafe, proxify } = require("../lib/imageProxy");
+const { attachSubscriptionSummary, restartPeriodOnApproval } = require("./subscriptions");
 
 // -------------------------------------------------------------
 // GET ALL USERS
@@ -17,6 +18,7 @@ router.get("/all", async (req, res) => {
   try {
     const [results] = await mysql.query(query);
     proxify(results, req, { field: "image", idField: "id", route: "/profiles", displayField: null });
+    await attachSubscriptionSummary(results);
 
     res.status(200).json({
       status: true,
@@ -46,6 +48,7 @@ router.get("/pending", async (req, res) => {
   try {
     const [results] = await mysql.query(query);
     proxify(results, req, { field: "image", idField: "id", route: "/profiles", displayField: null });
+    await attachSubscriptionSummary(results);
 
     res.status(200).json({
       status: true,
@@ -75,6 +78,7 @@ router.get("/approved", async (req, res) => {
   try {
     const [results] = await mysql.query(query);
     proxify(results, req, { field: "image", idField: "id", route: "/profiles", displayField: null });
+    await attachSubscriptionSummary(results);
 
     res.status(200).json({
       status: true,
@@ -104,6 +108,7 @@ router.get("/rejected", async (req, res) => {
   try {
     const [results] = await mysql.query(query);
     proxify(results, req, { field: "image", idField: "id", route: "/profiles", displayField: null });
+    await attachSubscriptionSummary(results);
 
     res.status(200).json({
       status: true,
@@ -133,7 +138,13 @@ router.put("/approve/:id", async (req, res) => {
   `;
 
   try {
+    const [[before]] = await mysql.query("SELECT isapproved FROM Users WHERE user_id = ?", [id]);
     await mysql.query(query, [approvedBy, id]);
+
+    // First approval: the paid plan's period starts now, not at registration.
+    if (before && Number(before.isapproved) !== 1) {
+      restartPeriodOnApproval(id).catch((e) => console.error("Plan period restart failed:", e.message));
+    }
 
     res.status(200).json({
       status: true,
